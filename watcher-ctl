@@ -1,0 +1,39 @@
+#!/bin/zsh
+# tmux-ai-permit control script
+
+LABEL="com.taku.tmux-ai-permit"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="/tmp/tmux-ai-permit.log"
+
+usage() {
+    echo "Usage: watcher-ctl {start|stop|restart|status|log}"
+}
+
+case "${1:-status}" in
+    start)
+        launchctl load "$PLIST" 2>/dev/null && echo "started" || echo "already running (or failed)"
+        ;;
+    stop)
+        launchctl unload "$PLIST" 2>/dev/null && echo "stopped" || echo "not running"
+        ;;
+    restart)
+        launchctl unload "$PLIST" 2>/dev/null
+        launchctl load "$PLIST" && echo "restarted"
+        ;;
+    status)
+        INFO=$(launchctl list "$LABEL" 2>/dev/null)
+        if [[ -z "$INFO" ]]; then
+            echo "not running"
+        else
+            PID=$(echo "$INFO" | grep '"PID"' | grep -oE '[0-9]+')
+            echo "running (PID: ${PID:-unknown})"
+        fi
+        ;;
+    log)
+        tail -f "$LOG"
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac

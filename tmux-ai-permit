@@ -1,0 +1,70 @@
+#!/bin/zsh
+
+TMUX_BIN="${TMUX_BIN:-/opt/homebrew/bin/tmux}"
+[[ ! -x "$TMUX_BIN" ]] && TMUX_BIN="$(command -v tmux 2>/dev/null)"
+LOG="${LOG:-/tmp/tmux-ai-permit.log}"
+SOCKET_DIR="/tmp/tmux-$(id -u)"
+SCAN_INTERVAL="${SCAN_INTERVAL:-1}"
+COOLDOWN_SECONDS="${COOLDOWN_SECONDS:-10}"
+CAPTURE_LINES="${CAPTURE_LINES:-20}"
+YES_KEY="${YES_KEY:-1}"
+ALLOW_ALL_KEY="${ALLOW_ALL_KEY:-1}"
+
+if [[ -z "$TMUX_BIN" ]]; then
+    echo "$(date '+%Y-%m-%d %H:%M:%S') tmux_not_found" >> "$LOG"
+    exit 1
+fi
+
+# キーは "socket:pane_id"
+typeset -A LAST_SENT
+
+list_sockets() {
+    local sock
+    for sock in "$SOCKET_DIR"/*(N); do
+        [[ -S "$sock" ]] && print -r -- "$sock"
+    done
+}
+
+while true; do
+    for SOCKET in $(list_sockets); do
+        PANE_IDS=("${(@f)$("$TMUX_BIN" -S "$SOCKET" list-panes -a -F "#{pane_id}" 2>/dev/null)}")
+        [[ ${#PANE_IDS[@]} -eq 0 ]] && continue
+
+        for PANE in "${PANE_IDS[@]}"; do
+            [[ -z "$PANE" ]] && continue
+
+            OUT=$("$TMUX_BIN" -S "$SOCKET" capture-pane -t "$PANE" -p 2>/dev/null | tail -n "$CAPTURE_LINES")
+            [[ -z "$OUT" ]] && continue
+
+            ACTION=""
+            if echo "$OUT" | grep -q "Yes, allow all"; then
+                ACTION="allow_all"
+            elif echo "$OUT" | grep -qE "Do you want to|(^|[[:space:]])1[.)][[:space:]]*Yes"; then
+                ACTION="yes"
+            elif echo "$OUT" | grep -qiE "^[[:space:]]*(y|yes)[[:space:]]*$|Allow\?|Approve\?|allow this|[[:space:]]y[[:space:]]to allow"; then
+                ACTION="yes"
+            fi
+            [[ -z "$ACTION" ]] && continue
+
+            KEY="${SOCKET}:${PANE}"
+            NOW=$(date +%s)
+            LAST=${LAST_SENT[$KEY]:-0}
+            (( NOW - LAST < COOLDOWN_SECONDS )) && continue
+
+            if [[ "$ACTION" == "yes" ]]; then
+                "$TMUX_BIN" -S "$SOCKET" send-keys -t "$PANE" "$YES_KEY"
+                "$TMUX_BIN" -S "$SOCKET" send-keys -t "$PANE" Enter
+            elif [[ "$ACTION" == "allow_all" ]]; then
+                "$TMUX_BIN" -S "$SOCKET" send-keys -t "$PANE" "$ALLOW_ALL_KEY"
+                "$TMUX_BIN" -S "$SOCKET" send-keys -t "$PANE" Enter
+            else
+                "$TMUX_BIN" -S "$SOCKET" send-keys -t "$PANE" Enter
+            fi
+
+            LAST_SENT[$KEY]=$NOW
+            echo "$(date '+%Y-%m-%d %H:%M:%S') auto_yes socket=$SOCKET pane=$PANE action=$ACTION" >> "$LOG"
+        done
+    done
+
+    sleep "$SCAN_INTERVAL"
+done
